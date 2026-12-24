@@ -43,6 +43,16 @@ workflows:
       - name: Import fake codesigning certificates
         script: |
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+      - name: Renew expired fake provisioning profiles
+        script: |
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/fake.key -out /tmp/fake.crt -days 3650 -subj "/CN=FakeProvision" 2>/dev/null
+          for p in build-system/fake-codesigning/profiles/*.mobileprovision; do
+            security cms -D -i "$p" > /tmp/profile.plist
+            sed -i '' 's/<date>2026-/<date>2035-/g' /tmp/profile.plist
+            openssl smime -sign -signer /tmp/fake.crt -inkey /tmp/fake.key -in /tmp/profile.plist -out "$p" -outform DER -nodetach
+            echo "Renewed: $p"
+          done
+          security cms -D -i build-system/fake-codesigning/profiles/Telegram.mobileprovision | grep -A1 ExpirationDate
       - name: Configure Xcode and apply Ghostgram patches
         script: |
           chmod +x build-system/GGXcodeConfig.sh build-system/GGBuild.sh
