@@ -7,13 +7,23 @@ on:
         description: 'Build number (leave empty for run number)'
         required: false
         default: ''
+      runner:
+        description: 'GitHub macOS runner'
+        required: false
+        default: 'macos-15-intel'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-14
+          - macos-latest
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 240
 
     steps:
