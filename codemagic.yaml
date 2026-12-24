@@ -1,6 +1,6 @@
 workflows:
   ghostgram-ios-ipa:
-    name: Build Ghostgram IPA
+    name: Build Kawasakigram IPA
     max_build_duration: 120
     instance_type: mac_mini_m2
     environment:
@@ -18,8 +18,11 @@ workflows:
           xcodebuild -version
           python3 --version
           df -h
-      - name: Ensure Metal Toolchain is installed
+      - name: Ensure Metal Toolchain and build tools are ready
         script: |
+          # Remove ccache so CMake inside Bazel genrules (sanitized PATH) does not invoke missing ccache
+          brew uninstall --ignore-dependencies ccache 2>/dev/null || true
+          rm -f /opt/homebrew/bin/ccache /usr/local/bin/ccache 2>/dev/null || true
           if ! xcrun metal --version >/dev/null 2>&1; then
             xcodebuild -downloadComponent MetalToolchain
           fi
@@ -78,16 +81,16 @@ workflows:
             --outputBuildArtifactsPath="build-output/ipa"
 
           if [ -f "build-output/ipa/Telegram.ipa" ]; then
-            mv -f "build-output/ipa/Telegram.ipa" "build-output/ipa/Ghostgram.ipa"
+            mv -f "build-output/ipa/Telegram.ipa" "build-output/ipa/Kawasakigram.ipa"
           else
             IPA_FOUND=$(find bazel-out -name "Telegram.ipa" -print -quit)
             if [ -n "$IPA_FOUND" ]; then
-              cp "$IPA_FOUND" "build-output/ipa/Ghostgram.ipa"
+              cp "$IPA_FOUND" "build-output/ipa/Kawasakigram.ipa"
             else
               echo "ERROR: Telegram.ipa not found after build" >&2
               exit 1
             fi
           fi
-          ls -lh build-output/ipa/Ghostgram.ipa
+          ls -lh build-output/ipa/Kawasakigram.ipa
     artifacts:
-      - build-output/ipa/Ghostgram.ipa
+      - build-output/ipa/Kawasakigram.ipa

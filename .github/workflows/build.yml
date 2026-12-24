@@ -41,6 +41,15 @@ jobs:
           python3 --version
           df -h
 
+      - name: Ensure Metal Toolchain and build tools are ready
+        run: |
+          brew uninstall --ignore-dependencies ccache 2>/dev/null || true
+          rm -f /opt/homebrew/bin/ccache /usr/local/bin/ccache 2>/dev/null || true
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
+
       - name: Create Ghostgram configuration
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
@@ -71,6 +80,17 @@ jobs:
         run: |
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
 
+      - name: Renew expired fake provisioning profiles
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/fake.key -out /tmp/fake.crt -days 3650 -subj "/CN=FakeProvision" 2>/dev/null
+          for p in build-system/fake-codesigning/profiles/*.mobileprovision; do
+            security cms -D -i "$p" > /tmp/profile.plist
+            sed -i '' 's/<date>2026-/<date>2035-/g' /tmp/profile.plist
+            openssl smime -sign -signer /tmp/fake.crt -inkey /tmp/fake.key -in /tmp/profile.plist -out "$p" -outform DER -nodetach
+            echo "Renewed: $p"
+          done
+          security cms -D -i build-system/fake-codesigning/profiles/Telegram.mobileprovision | grep -A1 ExpirationDate
+
       - name: Configure Xcode and apply Ghostgram patches
         run: |
           chmod +x build-system/GGXcodeConfig.sh build-system/GGBuild.sh
@@ -98,30 +118,30 @@ jobs:
             --outputBuildArtifactsPath="build-output/ipa"
 
           if [ -f "build-output/ipa/Telegram.ipa" ]; then
-            mv -f "build-output/ipa/Telegram.ipa" "build-output/ipa/Ghostgram.ipa"
+            mv -f "build-output/ipa/Telegram.ipa" "build-output/ipa/Kawasakigram.ipa"
           else
             IPA_FOUND=$(find bazel-out -name "Telegram.ipa" -print -quit)
             if [ -n "$IPA_FOUND" ]; then
-              cp "$IPA_FOUND" "build-output/ipa/Ghostgram.ipa"
+              cp "$IPA_FOUND" "build-output/ipa/Kawasakigram.ipa"
             else
               echo "ERROR: Telegram.ipa not found after build" >&2
               exit 1
             fi
           fi
-          ls -lh build-output/ipa/Ghostgram.ipa
+          ls -lh build-output/ipa/Kawasakigram.ipa
 
-      - name: Upload Ghostgram.ipa artifact
+      - name: Upload Kawasakigram.ipa artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Ghostgram-${{ env.APP_VERSION }}-build-${{ env.BUILD_NUMBER }}
-          path: build-output/ipa/Ghostgram.ipa
+          name: Kawasakigram-${{ env.APP_VERSION }}-build-${{ env.BUILD_NUMBER }}
+          path: build-output/ipa/Kawasakigram.ipa
           retention-days: 30
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="ghostgram-${APP_VERSION}-b${BUILD_NUMBER}"
-          gh release create "$TAG" "build-output/ipa/Ghostgram.ipa" \
-            --title "Ghostgram ${APP_VERSION} (build ${BUILD_NUMBER})" \
-            --notes "Unsigned Ghostgram IPA built via GitHub Actions. Install with Sideloadly, AltStore, SideStore, or TrollStore."
+          TAG="kawasakigram-${APP_VERSION}-b${BUILD_NUMBER}"
+          gh release create "$TAG" "build-output/ipa/Kawasakigram.ipa" \
+            --title "Kawasakigram ${APP_VERSION} (build ${BUILD_NUMBER})" \
+            --notes "Unsigned Kawasakigram IPA built via GitHub Actions. Install with Sideloadly, AltStore, SideStore, or TrollStore."
