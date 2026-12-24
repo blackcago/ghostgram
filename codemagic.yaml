@@ -18,6 +18,12 @@ workflows:
           xcodebuild -version
           python3 --version
           df -h
+      - name: Ensure Metal Toolchain is installed
+        script: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
       - name: Create Ghostgram configuration
         script: |
           if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
