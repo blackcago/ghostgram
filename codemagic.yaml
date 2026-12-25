@@ -92,5 +92,32 @@ workflows:
             fi
           fi
           ls -lh build-output/ipa/Kawasakigram.ipa
+          python3 - <<'PYEOF'
+          import zipfile, plistlib
+          src = "build-output/ipa/Kawasakigram.ipa"
+          dst = "build-output/ipa/Kawasakigram_sideload.ipa"
+          with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zout:
+              pdir = zipfile.ZipInfo("Payload/")
+              pdir.external_attr = (0o040755 << 16) | 0x10
+              zout.writestr(pdir, b"")
+              for item in zin.infolist():
+                  name = item.filename
+                  if name == "Payload/" or "/PlugIns/" in name or "/Watch/" in name or name.endswith(".mobileprovision") or "/_CodeSignature/" in name:
+                      continue
+                  data = zin.read(name)
+                  if name.endswith(".app/Info.plist") and name.count("/") == 2:
+                      pl = plistlib.loads(data)
+                      pl["CFBundleIdentifier"] = "com.blackcago.kawasakigram"
+                      pl["CFBundleDisplayName"] = "Kawasakigram"
+                      pl["CFBundleName"] = "Kawasakigram"
+                      data = plistlib.dumps(pl, fmt=plistlib.FMT_XML)
+                  zi = zipfile.ZipInfo(filename=name, date_time=item.date_time)
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  zi.external_attr = item.external_attr
+                  zi.create_system = item.create_system
+                  zout.writestr(zi, data)
+          PYEOF
+          ls -lh build-output/ipa/Kawasakigram_sideload.ipa
     artifacts:
+      - build-output/ipa/Kawasakigram_sideload.ipa
       - build-output/ipa/Kawasakigram.ipa
