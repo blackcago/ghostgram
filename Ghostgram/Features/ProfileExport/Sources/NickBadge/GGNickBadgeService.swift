@@ -19,12 +19,12 @@ enum GGNickBadgeSettings {
 final class GGNickBadgeService {
     static let shared = GGNickBadgeService()
 
+    /// Default Kawasakigram badges table hosted on GitHub (works out of the box).
+    static let defaultBaseURL = "https://raw.githubusercontent.com/blackcago/ghostgram/main/"
+
     static var baseURL: String {
         let custom = GGNickBadgeSettings.serverURL.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !custom.isEmpty else {
-            return ""
-        }
-        var url = custom
+        var url = custom.isEmpty ? GGNickBadgeService.defaultBaseURL : custom
         if !url.lowercased().hasPrefix("http://") && !url.lowercased().hasPrefix("https://") {
             url = "https://" + url
         }
