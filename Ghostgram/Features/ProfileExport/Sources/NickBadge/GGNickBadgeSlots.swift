@@ -57,14 +57,11 @@ enum GGNickBadgeSlots {
         })
         // The centered name leaves room for the badge, so the name with the badge stays centered.
         GGPeerInfoHooks.titleTrailingInset.register({ request in
-            guard case .user = request.peer else {
-                return 0.0
-            }
             return GGNickBadgeSlot.reservedWidth(peerId: request.peer.id, context: request.context, height: GGNickBadgeSlots.profileHeight(titleHeight: request.titleHeight))
         })
 
         GGMessageDecorationHooks.authorBadge.register({ message, context in
-            guard GGNickBadgeSettings.isEnabled.value, let author = message.author, author.id.namespace == Namespaces.Peer.CloudUser else {
+            guard GGNickBadgeSettings.isEnabled.value, let author = message.author else {
                 return nil
             }
             guard let badge = GGNickBadgeService.shared.badge(for: author.id) else {
@@ -89,15 +86,18 @@ enum GGNickBadgeSlots {
 
     private static var chatListBadgeKey: UInt8 = 0
 
-    /// Whose badge a chat list row shows: the user of a private or secret chat. Not on Saved
-    /// Messages: that row is titled after the chat, not after a person.
+    /// Whose badge a chat list row shows: users, channels, and groups (not Saved Messages).
     static func chatListBadgePeerId(_ peer: EnginePeer?, context: AccountContext) -> EnginePeer.Id? {
         switch peer {
         case let .user(user)?:
             return user.id == context.account.peerId ? nil : user.id
         case let .secretChat(secretChat)?:
             return secretChat.regularPeerId
-        default:
+        case let .legacyGroup(group)?:
+            return group.id
+        case let .channel(channel)?:
+            return channel.id
+        case nil:
             return nil
         }
     }
@@ -157,10 +157,7 @@ enum GGNickBadgeSlots {
     /// after them in both, so it scales and fades with the name; the header keeps the regular name
     /// centered with the badge (`titleTrailingInset`).
     private static func layoutProfileHeader(_ header: GGPeerInfoHeader) {
-        var peerId: EnginePeer.Id?
-        if let peer = header.peer, case .user = peer {
-            peerId = peer.id
-        }
+        let peerId: EnginePeer.Id? = header.peer?.id
         for titleView in header.titleStateViews {
             var badgeView = objc_getAssociatedObject(titleView, &GGNickBadgeSlots.headerBadgeKey) as? GGNickBadgeView
             if peerId == nil && badgeView == nil {
@@ -190,10 +187,12 @@ func ggNickBadgeCaption(badge: GGNickBadge, name: String) -> String {
         return text.replacingOccurrences(of: "{name}", with: resolvedName)
     }
     switch badge.kind {
+    case .creator:
+        return "\(resolvedName) — Создатель Kawasakigram"
     case .team:
-        return GGStrings.NickBadge.Bulletin.team(name: resolvedName)
+        return "\(resolvedName) — Команда Kawasakigram"
     case .supporter, .custom:
-        return GGStrings.NickBadge.Bulletin.supporter(name: resolvedName)
+        return "\(resolvedName) — Спонсор Kawasakigram"
     }
 }
 

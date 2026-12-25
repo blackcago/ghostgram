@@ -1,17 +1,14 @@
 import Foundation
 import UIKit
 
-// The badge pictures, drawn in code (no assets, sharp at any size): the GCONNECT ghost for a
-// supporter, the ghost cut out of a wavy seal for the team, the owner's own picture for a custom
-// badge (recoloured when the admins approved it as tinted). The canvas is never narrower than it is
-// tall, so every slot can treat the badge as a square-ish glyph one line high.
-//
-// Every call is safe from any thread (layout passes run off the main thread). Results are cached
-// by a small hashable key — no string formatting per call.
+// Kawasakigram badges drawn in crisp vector CoreGraphics (sharp at any Retina scale):
+//   - .creator   : 12-point verified rosette seal with a crisp checkmark inside (default Kawasaki green #39E639)
+//   - .team      : rounded shield with a sharp lightning bolt cutout (default cyan #0EA5E9)
+//   - .supporter : 4-point diamond star / sponsor gem (default gold #F59E0B)
+//   - .custom    : custom uploaded image from the badge server
 
 private struct GGNickBadgeArtKey: Hashable {
     let kind: UInt8
-    /// Height in half points.
     let halfPoints: Int
     let rgb: UInt32
     let imageId: String?
@@ -22,12 +19,14 @@ enum GGNickBadgeArt {
     private static var cache: [GGNickBadgeArtKey: UIImage] = [:]
     private static let cacheLimit = 256
 
-    /// The badge `height` points tall. A custom picture that is not in memory yet is drawn as the
-    /// supporter ghost in the owner's colour, and its loading is started.
     static func image(for badge: GGNickBadge, height: CGFloat) -> UIImage {
         let halfPoints = max(12, Int((height * 2.0).rounded()))
         let rgb = badge.colorRGB
         switch badge.kind {
+        case .creator:
+            return GGNickBadgeArt.cached(GGNickBadgeArtKey(kind: 3, halfPoints: halfPoints, rgb: rgb, imageId: nil)) {
+                GGNickBadgeArt.drawCreator(height: CGFloat(halfPoints) / 2.0, rgb: rgb)
+            }
         case .team:
             return GGNickBadgeArt.cached(GGNickBadgeArtKey(kind: 1, halfPoints: halfPoints, rgb: rgb, imageId: nil)) {
                 GGNickBadgeArt.drawTeam(height: CGFloat(halfPoints) / 2.0, rgb: rgb)
@@ -42,18 +41,16 @@ enum GGNickBadgeArt {
             fallthrough
         case .supporter:
             return GGNickBadgeArt.cached(GGNickBadgeArtKey(kind: 0, halfPoints: halfPoints, rgb: rgb, imageId: nil)) {
-                GGNickBadgeArt.drawSupporter(height: CGFloat(halfPoints) / 2.0, rgb: rgb)
+                GGNickBadgeArt.drawSponsor(height: CGFloat(halfPoints) / 2.0, rgb: rgb)
             }
         }
     }
 
-    /// The supporter ghost in the default colour (the badge screen, before a badge exists).
     static func sampleImage(height: CGFloat) -> UIImage {
-        let badge = GGNickBadge(kind: .supporter, imageId: nil, tinted: false, colorRGB: GGNickBadge.defaultColorRGB, text: nil)
+        let badge = GGNickBadge(kind: .creator, imageId: nil, tinted: false, colorRGB: GGNickBadge.defaultCreatorColorRGB, text: nil)
         return GGNickBadgeArt.image(for: badge, height: height)
     }
 
-    /// Drops every cached picture (a picture arrived; colours do not change otherwise).
     static func purgeCustom() {
         GGNickBadgeArt.lock.withLock {
             GGNickBadgeArt.cache = GGNickBadgeArt.cache.filter { $0.key.imageId == nil }
@@ -78,15 +75,13 @@ enum GGNickBadgeArt {
         return UIColor(red: CGFloat((rgb >> 16) & 0xFF) / 255.0, green: CGFloat((rgb >> 8) & 0xFF) / 255.0, blue: CGFloat(rgb & 0xFF) / 255.0, alpha: 1.0)
     }
 
-    /// Near-white and near-black badges get a soft rim of the opposite tone, so a white badge does
-    /// not vanish in a light theme and a black one in a dark theme.
     private static func rim(for rgb: UInt32, height: CGFloat) -> (color: UIColor, radius: CGFloat)? {
         let r = CGFloat((rgb >> 16) & 0xFF) / 255.0
         let g = CGFloat((rgb >> 8) & 0xFF) / 255.0
         let b = CGFloat(rgb & 0xFF) / 255.0
         let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
         let radius = max(1.0, height * 0.08)
-        if luma >= 0.8 {
+        if luma >= 0.85 {
             return (UIColor(white: 0.0, alpha: 0.45), radius)
         }
         if luma <= 0.16 {
@@ -105,46 +100,12 @@ enum GGNickBadgeArt {
 
     // MARK: - Shapes
 
-    /// The ghost in `box`: a round top, straight sides, four legs of different length.
-    private static func ghostPath(in box: CGRect) -> UIBezierPath {
-        let path = UIBezierPath()
-        let radius = box.width / 2.0
-        let shoulder = box.minY + radius
-        let hem = box.minY + box.height * 0.64
-        path.move(to: CGPoint(x: box.minX, y: hem))
-        path.addLine(to: CGPoint(x: box.minX, y: shoulder))
-        path.addArc(withCenter: CGPoint(x: box.midX, y: shoulder), radius: radius, startAngle: .pi, endAngle: 0.0, clockwise: true)
-        path.addLine(to: CGPoint(x: box.maxX, y: hem))
-        path.close()
-
-        let gap = box.width * 0.06
-        let legWidth = (box.width - gap * 3.0) / 4.0
-        let lengths: [CGFloat] = [0.86, 1.0, 0.92, 0.8]
-        for index in 0 ..< 4 {
-            let x = box.minX + CGFloat(index) * (legWidth + gap)
-            let top = hem - legWidth
-            let bottom = box.minY + box.height * lengths[index]
-            path.append(UIBezierPath(roundedRect: CGRect(x: x, y: top, width: legWidth, height: bottom - top), byRoundingCorners: [.bottomLeft, .bottomRight], cornerRadii: CGSize(width: legWidth / 2.0, height: legWidth / 2.0)))
-        }
-        return path
-    }
-
-    private static func eyesPath(in box: CGRect) -> UIBezierPath {
-        let path = UIBezierPath()
-        let width = box.width * 0.16
-        let height = box.height * 0.21
-        let top = box.minY + box.height * 0.25
-        for centerX in [box.minX + box.width * 0.34, box.minX + box.width * 0.66] {
-            path.append(UIBezierPath(roundedRect: CGRect(x: centerX - width / 2.0, y: top, width: width, height: height), cornerRadius: width / 2.0))
-        }
-        return path
-    }
-
+    /// 10-petal verified rosette seal for Creator badge.
     private static func sealPath(in square: CGRect) -> UIBezierPath {
         let center = CGPoint(x: square.midX, y: square.midY)
         let outer = square.width / 2.0
-        let inner = outer * 0.87
-        let bumps = 12
+        let inner = outer * 0.84
+        let bumps = 10
         let steps = bumps * 8
         let path = UIBezierPath()
         for step in 0 ... steps {
@@ -162,14 +123,70 @@ enum GGNickBadgeArt {
         return path
     }
 
+    /// Rounded crest shield for Team badge.
+    private static func shieldPath(in box: CGRect) -> UIBezierPath {
+        let path = UIBezierPath()
+        let w = box.width
+        let h = box.height
+        let x = box.minX
+        let y = box.minY
+        path.move(to: CGPoint(x: x + w * 0.50, y: y + h * 0.04))
+        path.addLine(to: CGPoint(x: x + w * 0.90, y: y + h * 0.19))
+        path.addCurve(
+            to: CGPoint(x: x + w * 0.50, y: y + h * 0.96),
+            controlPoint1: CGPoint(x: x + w * 0.92, y: y + h * 0.58),
+            controlPoint2: CGPoint(x: x + w * 0.72, y: y + h * 0.84)
+        )
+        path.addCurve(
+            to: CGPoint(x: x + w * 0.10, y: y + h * 0.19),
+            controlPoint1: CGPoint(x: x + w * 0.28, y: y + h * 0.84),
+            controlPoint2: CGPoint(x: x + w * 0.08, y: y + h * 0.58)
+        )
+        path.close()
+        return path
+    }
+
+    /// Sharp lightning bolt cutout inside Team shield.
+    private static func boltPath(in box: CGRect) -> UIBezierPath {
+        let path = UIBezierPath()
+        let w = box.width
+        let h = box.height
+        let x = box.minX
+        let y = box.minY
+        path.move(to: CGPoint(x: x + w * 0.56, y: y + h * 0.22))
+        path.addLine(to: CGPoint(x: x + w * 0.31, y: y + h * 0.54))
+        path.addLine(to: CGPoint(x: x + w * 0.49, y: y + h * 0.54))
+        path.addLine(to: CGPoint(x: x + w * 0.43, y: y + h * 0.80))
+        path.addLine(to: CGPoint(x: x + w * 0.69, y: y + h * 0.46))
+        path.addLine(to: CGPoint(x: x + w * 0.51, y: y + h * 0.46))
+        path.close()
+        return path
+    }
+
+    /// 4-point diamond sparkle star for Sponsor badge.
+    private static func sparkleStarPath(in box: CGRect) -> UIBezierPath {
+        let cx = box.midX
+        let cy = box.midY
+        let r = min(box.width, box.height) * 0.49
+        let c = r * 0.22
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: cx, y: cy - r))
+        path.addQuadCurve(to: CGPoint(x: cx + r, y: cy), controlPoint: CGPoint(x: cx + c, y: cy - c))
+        path.addQuadCurve(to: CGPoint(x: cx, y: cy + r), controlPoint: CGPoint(x: cx + c, y: cy + c))
+        path.addQuadCurve(to: CGPoint(x: cx - r, y: cy), controlPoint: CGPoint(x: cx - c, y: cy + c))
+        path.addQuadCurve(to: CGPoint(x: cx, y: cy - r), controlPoint: CGPoint(x: cx - c, y: cy - c))
+        path.close()
+        return path
+    }
+
     // MARK: - Badges
 
-    private static func drawSupporter(height: CGFloat, rgb: UInt32) -> UIImage {
+    /// Creator badge: verified rosette seal with a crisp checkmark cutout.
+    private static func drawCreator(height: CGFloat, rgb: UInt32) -> UIImage {
         let rim = GGNickBadgeArt.rim(for: rgb, height: height)
         let inset = rim?.radius ?? 0.0
-        let ghostHeight = (height - inset * 2.0) * 0.92
-        let ghostWidth = ghostHeight * 0.8
-        let box = CGRect(x: (height - ghostWidth) / 2.0, y: (height - ghostHeight) / 2.0, width: ghostWidth, height: ghostHeight)
+        let side = (height - inset * 2.0) * 0.96
+        let square = CGRect(x: (height - side) / 2.0, y: (height - side) / 2.0, width: side, height: side)
         return GGNickBadgeArt.render(size: CGSize(width: height, height: height)) { context in
             context.saveGState()
             if let rim = rim {
@@ -177,41 +194,69 @@ enum GGNickBadgeArt {
             }
             context.beginTransparencyLayer(auxiliaryInfo: nil)
             context.setFillColor(GGNickBadgeArt.color(rgb).cgColor)
-            context.addPath(GGNickBadgeArt.ghostPath(in: box).cgPath)
+            context.addPath(GGNickBadgeArt.sealPath(in: square).cgPath)
             context.fillPath()
+
+            // Crisp checkmark cut out of the seal.
+            let check = UIBezierPath()
+            check.move(to: CGPoint(x: square.minX + side * 0.29, y: square.minY + side * 0.52))
+            check.addLine(to: CGPoint(x: square.minX + side * 0.44, y: square.minY + side * 0.67))
+            check.addLine(to: CGPoint(x: square.minX + side * 0.72, y: square.minY + side * 0.35))
             context.setBlendMode(.clear)
-            context.addPath(GGNickBadgeArt.eyesPath(in: box).cgPath)
-            context.fillPath()
+            context.setLineWidth(max(1.5, side * 0.13))
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            context.addPath(check.cgPath)
+            context.strokePath()
             context.endTransparencyLayer()
             context.restoreGState()
         }
     }
 
+    /// Team badge: shield with lightning bolt cutout.
     private static func drawTeam(height: CGFloat, rgb: UInt32) -> UIImage {
         let rim = GGNickBadgeArt.rim(for: rgb, height: height)
         let inset = rim?.radius ?? 0.0
-        let side = (height - inset * 2.0) * 0.98
-        let square = CGRect(x: (height - side) / 2.0, y: (height - side) / 2.0, width: side, height: side)
-        let ghostHeight = side * 0.52
-        let ghostWidth = ghostHeight * 0.78
-        let ghost = CGRect(x: square.midX - ghostWidth / 2.0, y: square.midY - ghostHeight / 2.0, width: ghostWidth, height: ghostHeight)
+        let side = (height - inset * 2.0) * 0.96
+        let box = CGRect(x: (height - side) / 2.0, y: (height - side) / 2.0, width: side, height: side)
         return GGNickBadgeArt.render(size: CGSize(width: height, height: height)) { context in
             context.saveGState()
             if let rim = rim {
                 context.setShadow(offset: CGSize(), blur: rim.radius, color: rim.color.cgColor)
             }
             context.beginTransparencyLayer(auxiliaryInfo: nil)
-            let fill = GGNickBadgeArt.color(rgb).cgColor
-            context.setFillColor(fill)
-            context.addPath(GGNickBadgeArt.sealPath(in: square).cgPath)
+            context.setFillColor(GGNickBadgeArt.color(rgb).cgColor)
+            context.addPath(GGNickBadgeArt.shieldPath(in: box).cgPath)
             context.fillPath()
-            // The ghost is cut out of the seal; its eyes stay in colour.
+
             context.setBlendMode(.clear)
-            context.addPath(GGNickBadgeArt.ghostPath(in: ghost).cgPath)
+            context.addPath(GGNickBadgeArt.boltPath(in: box).cgPath)
             context.fillPath()
-            context.setBlendMode(.normal)
-            context.setFillColor(fill)
-            context.addPath(GGNickBadgeArt.eyesPath(in: ghost).cgPath)
+            context.endTransparencyLayer()
+            context.restoreGState()
+        }
+    }
+
+    /// Sponsor badge: glowing 4-point diamond star with inner sparkle cutout.
+    private static func drawSponsor(height: CGFloat, rgb: UInt32) -> UIImage {
+        let rim = GGNickBadgeArt.rim(for: rgb, height: height)
+        let inset = rim?.radius ?? 0.0
+        let side = (height - inset * 2.0) * 0.96
+        let box = CGRect(x: (height - side) / 2.0, y: (height - side) / 2.0, width: side, height: side)
+        let innerSize = side * 0.34
+        let innerBox = CGRect(x: box.midX - innerSize / 2.0, y: box.midY - innerSize / 2.0, width: innerSize, height: innerSize)
+        return GGNickBadgeArt.render(size: CGSize(width: height, height: height)) { context in
+            context.saveGState()
+            if let rim = rim {
+                context.setShadow(offset: CGSize(), blur: rim.radius, color: rim.color.cgColor)
+            }
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            context.setFillColor(GGNickBadgeArt.color(rgb).cgColor)
+            context.addPath(GGNickBadgeArt.sparkleStarPath(in: box).cgPath)
+            context.fillPath()
+
+            context.setBlendMode(.clear)
+            context.addPath(GGNickBadgeArt.sparkleStarPath(in: innerBox).cgPath)
             context.fillPath()
             context.endTransparencyLayer()
             context.restoreGState()
@@ -231,7 +276,6 @@ enum GGNickBadgeArt {
                 source.draw(in: rect)
             }
         }
-        // Only the picture's alpha survives: the owner's colour is filled into it.
         let glyph = GGNickBadgeArt.render(size: size) { context in
             source.draw(in: rect)
             context.setBlendMode(.sourceIn)

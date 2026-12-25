@@ -1,33 +1,38 @@
 import Foundation
 
-// The GCONNECT badge table as the server signs it (`GET v1/tg/badges`):
+// Kawasakigram badge table (`GET v1/tg/badges`):
 //
 //     {"s":"tg","v":<version>,"ts":<unix seconds>,
-//      "b":{"<telegram user id>":{"k":"s|d|c","i":"<picture id>","t":0|1,"c":"RRGGBB","x":"<text>"}},
+//      "b":{"u:<user_id>":{"k":"cr|d|s|c","i":"<picture id>","t":0|1,"c":"RRGGBB","x":"<text>"},
+//           "c:<channel_id>":{"k":"cr|d|s","c":"RRGGBB","x":"<text>"},
+//           "g:<group_id>":{"k":"cr|d|s","c":"RRGGBB","x":"<text>"}},
 //      "img":{"<picture id>":[width,height]}}
 //
-// k: s — supporter (ghost), d — GCONNECT team (ghost in a rosette), c — the owner's own picture.
-// A picture id is 16 lowercase hex digits: the first half of the picture's sha256.
+// k: cr (creator) — Создатель, d (team) — Команда, s (sponsor) — Спонсор, c — custom picture.
 
 enum GGNickBadgeKind: UInt8 {
     case supporter = 0
     case team = 1
     case custom = 2
+    case creator = 3
 }
 
-/// One row of the table: what is drawn next to a name.
+/// One row of the table: what is drawn next to a name (account, channel, or group).
 struct GGNickBadge: Equatable {
     let kind: GGNickBadgeKind
     /// `custom` only.
     let imageId: String?
     /// `custom` only: recolour the picture with `colorRGB`.
     let tinted: Bool
-    /// 0xRRGGBB picked by the owner in the bot.
+    /// 0xRRGGBB picked in the bot.
     let colorRGB: UInt32
-    /// The owner's own line for the bulletin, already cleaned (plain text, one line, ≤ 160).
+    /// Custom description for the tap popup (plain text, one line, ≤ 160).
     let text: String?
 
-    static let defaultColorRGB: UInt32 = 0xFE2C55
+    static let defaultColorRGB: UInt32 = 0xF59E0B
+    static let defaultCreatorColorRGB: UInt32 = 0x39E639
+    static let defaultTeamColorRGB: UInt32 = 0x0EA5E9
+    static let defaultSponsorColorRGB: UInt32 = 0xF59E0B
 }
 
 /// The installed table. Immutable; replaced as a whole.
@@ -35,9 +40,10 @@ final class GGNickBadgeTable {
     let version: Int64
     /// Unix seconds the server built it. An older table never replaces a newer one.
     let timestamp: Int64
-    let badges: [Int64: GGNickBadge]
+    /// Keys are "u:<id>", "c:<id>", "g:<id>", or raw "<id>".
+    let badges: [String: GGNickBadge]
 
-    init(version: Int64, timestamp: Int64, badges: [Int64: GGNickBadge]) {
+    init(version: Int64, timestamp: Int64, badges: [String: GGNickBadge]) {
         self.version = version
         self.timestamp = timestamp
         self.badges = badges
@@ -66,10 +72,14 @@ enum GGNickBadgeParser {
     }
 
     private static func color(_ value: Any?) -> UInt32? {
-        guard let string = value as? String, string.utf8.count == 6 else {
+        guard let raw = value as? String else {
             return nil
         }
-        return UInt32(string, radix: 16)
+        let cleaned = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
+        guard cleaned.utf8.count == 6 else {
+            return nil
+        }
+        return UInt32(cleaned, radix: 16)
     }
 
     private static func int64(_ value: Any?) -> Int64? {
@@ -82,8 +92,40 @@ enum GGNickBadgeParser {
         return nil
     }
 
-    /// The owner's line as it may be shown: no control or direction-override characters (they would
-    /// let a line pretend to be someone else's text), no line breaks, at most `textLimit` characters.
+    /// Normalizes a peer key from JSON:
+    /// - "u:123" / "c:123" / "g:123" -> kept as-is
+    /// - "-1001234567890" -> "c:1234567890" (Telegram Bot API channel/supergroup ID)
+    /// - "-123456" -> "g:123456" (Telegram Bot API basic group ID)
+    /// - "123456" -> "123456" (matches user/channel/group by raw ID)
+    static func normalizeKey(_ rawKey: String) -> String? {
+        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if key.hasPrefix("u:") || key.hasPrefix("c:") || key.hasPrefix("g:") {
+            let suffix = String(key.dropFirst(2))
+            guard let id = Int64(suffix), id > 0 else {
+                return nil
+            }
+            return "\(key.prefix(2))\(id)"
+        }
+        if key.hasPrefix("-100") {
+            let suffix = String(key.dropFirst(4))
+            guard let id = Int64(suffix), id > 0 else {
+                return nil
+            }
+            return "c:\(id)"
+        }
+        if key.hasPrefix("-") {
+            let suffix = String(key.dropFirst(1))
+            guard let id = Int64(suffix), id > 0 else {
+                return nil
+            }
+            return "g:\(id)"
+        }
+        guard let id = Int64(key), id > 0 else {
+            return nil
+        }
+        return "\(id)"
+    }
+
     static func cleanText(_ value: Any?) -> String? {
         guard let raw = value as? String else {
             return nil
@@ -111,7 +153,6 @@ enum GGNickBadgeParser {
         return text
     }
 
-    /// A body whose signature was already checked. Nil when it is not a Telegram table.
     static func parse(_ body: Data) -> GGNickBadgeTable? {
         guard let root = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
             return nil
@@ -120,26 +161,31 @@ enum GGNickBadgeParser {
             return nil
         }
         let pictures = root["img"] as? [String: Any] ?? [:]
-        var badges: [Int64: GGNickBadge] = [:]
+        var badges: [String: GGNickBadge] = [:]
         badges.reserveCapacity(rows.count)
-        for (key, value) in rows {
-            guard let userId = Int64(key), userId > 0, let row = value as? [String: Any] else {
+        for (rawKey, value) in rows {
+            guard let normalizedKey = GGNickBadgeParser.normalizeKey(rawKey), let row = value as? [String: Any] else {
                 continue
             }
             var kind: GGNickBadgeKind
-            switch row["k"] as? String {
-            case "d":
+            let defaultColor: UInt32
+            switch (row["k"] as? String)?.lowercased() {
+            case "cr", "creator":
+                kind = .creator
+                defaultColor = GGNickBadge.defaultCreatorColorRGB
+            case "d", "team":
                 kind = .team
-            case "c":
+                defaultColor = GGNickBadge.defaultTeamColorRGB
+            case "c", "custom":
                 kind = .custom
+                defaultColor = GGNickBadge.defaultSponsorColorRGB
             default:
                 kind = .supporter
+                defaultColor = GGNickBadge.defaultSponsorColorRGB
             }
             var imageId: String?
             var tinted = false
             if kind == .custom {
-                // A picture still under review, or one the table does not describe, is drawn as the
-                // supporter ghost — exactly what the server itself would show.
                 if let id = row["i"] as? String, GGNickBadgeParser.isImageId(id), let size = pictures[id] as? [Any], size.count == 2 {
                     imageId = id
                     tinted = (row["t"] as? NSNumber)?.boolValue ?? false
@@ -147,11 +193,11 @@ enum GGNickBadgeParser {
                     kind = .supporter
                 }
             }
-            badges[userId] = GGNickBadge(
+            badges[normalizedKey] = GGNickBadge(
                 kind: kind,
                 imageId: imageId,
                 tinted: tinted,
-                colorRGB: GGNickBadgeParser.color(row["c"]) ?? GGNickBadge.defaultColorRGB,
+                colorRGB: GGNickBadgeParser.color(row["c"]) ?? defaultColor,
                 text: GGNickBadgeParser.cleanText(row["x"])
             )
         }
@@ -163,8 +209,6 @@ enum GGNickBadgeParser {
     }
 }
 
-/// `GET v1/config`: which bot sells the badge and for how much (the local currency when the server
-/// knows it). Not signed: it is only shown on the badge screen.
 struct GGNickBadgeServerConfig: Equatable {
     struct Price: Equatable {
         let stars: Int?
@@ -205,8 +249,6 @@ struct GGNickBadgeServerConfig: Equatable {
         return GGNickBadgeServerConfig(bot: bot, standard: price("standard"), custom: price("custom"))
     }
 
-    /// A Telegram username: 4…32 latin letters, digits and underscores. Anything else from the
-    /// server is ignored rather than put into a link.
     static func isUsername(_ value: String) -> Bool {
         let utf8 = value.utf8
         if utf8.count < 4 || utf8.count > 32 {

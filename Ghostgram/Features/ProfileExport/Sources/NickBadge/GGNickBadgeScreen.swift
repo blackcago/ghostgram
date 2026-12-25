@@ -101,7 +101,6 @@ func ggNickBadgePriceLabel(_ price: GGNickBadgeServerConfig.Price) -> String {
 
 enum GGNickBadgeMenu {
     static func register() {
-        // Вкладки «Значок у ника» больше нет: экран с ценами и кнопкой бота в меню не показывается.
         GGMenuRegistry.register(GGMenuRow(
             id: "nickBadge.isEnabled",
             section: .ghostgramSettingsData,
@@ -110,6 +109,41 @@ enum GGNickBadgeMenu {
             subtitle: { GGStrings.NickBadge.Menu.showInfo },
             kind: .toggle(.global(GGNickBadgeSettings.isEnabled)),
             searchKeywords: { [GGStrings.NickBadge.Menu.keywords] }
+        ))
+        GGMenuRegistry.register(GGMenuRow(
+            id: "nickBadge.serverURL",
+            section: .ghostgramSettingsData,
+            order: 905,
+            title: { "Сервер бейджей Kawasakigram" },
+            subtitle: {
+                let current = GGNickBadgeSettings.serverURL.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                return current.isEmpty ? "Нажми, чтобы указать URL твоего бота" : current
+            },
+            kind: .action({ menuContext in
+                let alert = UIAlertController(
+                    title: "Сервер бейджей Kawasakigram",
+                    message: "Вставь адрес своего хостинга с ботом (например, https://your-bot.onrender.com)",
+                    preferredStyle: .alert
+                )
+                alert.addTextField { field in
+                    field.text = GGNickBadgeSettings.serverURL.value
+                    field.placeholder = "https://your-bot.onrender.com"
+                    field.keyboardType = .URL
+                    field.autocorrectionType = .no
+                    field.autocapitalizationType = .none
+                    field.clearButtonMode = .whileEditing
+                }
+                alert.addAction(UIAlertAction(title: "Отмена", style: .cancel, handler: nil))
+                alert.addAction(UIAlertAction(title: "Сохранить", style: .default, handler: { _ in
+                    let value = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    GGNickBadgeSettings.serverURL.set(value)
+                    GGNickBadgeService.shared.forceRefresh()
+                }))
+                if let top = ggProfileExportTopController(context: menuContext.context)?.1 {
+                    top.present(alert, animated: true, completion: nil)
+                }
+            }),
+            searchKeywords: { ["badge", "бейдж", "сервер", "kawasakigram", "bot"] }
         ))
     }
 }

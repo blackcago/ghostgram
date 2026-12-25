@@ -13,7 +13,7 @@ import GGCore
 // W1-3's own rows: «Настройки Ghostgram» (language, export / import with a diff / reset) and
 // «О приложении» (version, links, license). Data operations are GGCore's (W1-1); this is the UI.
 
-private let ggSourceCodeUrl = "https://github.com/ichmagmaus111/ghostgram"
+private let ggSourceCodeUrl = "https://github.com/blackcago/ghostgram"
 private let ggPrivacyPolicyUrl = "https://gconnect.cc/privacy"
 private let ggImportMaximumFileSize = 4 * 1024 * 1024
 
