@@ -97,7 +97,7 @@ enum GGNickBadgeSlots {
             return group.id
         case let .channel(channel)?:
             return channel.id
-        case nil:
+        default:
             return nil
         }
     }
