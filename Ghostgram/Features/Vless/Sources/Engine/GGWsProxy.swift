@@ -23,6 +23,38 @@ public enum GGWsProxySettings {
     }
 }
 
+private final class GGWsProxyStats {
+    static let shared = GGWsProxyStats()
+    private let lock = NSLock()
+    private var port: UInt16 = 0
+    private var tcpAccepted: Int = 0
+    private var hsOk: Int = 0
+    private var hsBad: Int = 0
+    private var wsOk: Int = 0
+    private var wsFail: Int = 0
+    private var bytesUp: Int64 = 0
+    private var bytesDown: Int64 = 0
+    private var lastEvent: String = "выкл"
+
+    func setPort(_ p: UInt16) {
+        self.lock.lock(); self.port = p; self.lastEvent = p > 0 ? "слушает 127.0.0.1:\(p)" : "остановлен"; self.lock.unlock()
+    }
+    func noteTcp() { self.lock.lock(); self.tcpAccepted += 1; self.lock.unlock() }
+    func noteHsOk(_ dc: Int) { self.lock.lock(); self.hsOk += 1; self.lastEvent = "HS OK DC\(dc)"; self.lock.unlock() }
+    func noteHsBad(_ reason: String) { self.lock.lock(); self.hsBad += 1; self.lastEvent = "HS ERR: \(reason)"; self.lock.unlock() }
+    func noteWsOk(_ host: String) { self.lock.lock(); self.wsOk += 1; self.lastEvent = "WS OK \(host)"; self.lock.unlock() }
+    func noteWsFail(_ msg: String) { self.lock.lock(); self.wsFail += 1; self.lastEvent = "WS ERR: \(msg)"; self.lock.unlock() }
+    func addUp(_ n: Int) { self.lock.lock(); self.bytesUp += Int64(n); self.lock.unlock() }
+    func addDown(_ n: Int) { self.lock.lock(); self.bytesDown += Int64(n); self.lock.unlock() }
+
+    func summary() -> String {
+        self.lock.lock()
+        let s = "p:\(self.port) tcp:\(self.tcpAccepted) hs:\(self.hsOk)/\(self.hsBad) ws:\(self.wsOk)/\(self.wsFail) ↑\(self.bytesUp/1024)K ↓\(self.bytesDown/1024)K | \(self.lastEvent)"
+        self.lock.unlock()
+        return s
+    }
+}
+
 // MARK: - AES-256-CTR (Big-Endian 128-bit counter, matches MTProto obfuscated2)
 
 private final class GGAesCtr {
@@ -322,6 +354,7 @@ private final class GGWsProxyConnection {
         guard protoTag == GGWsProxyConnection.protoAbridged
             || protoTag == GGWsProxyConnection.protoIntermediate
             || protoTag == GGWsProxyConnection.protoSecure else {
+            GGWsProxyStats.shared.noteHsBad("bad proto")
             self.close()
             return
         }
@@ -335,9 +368,11 @@ private final class GGWsProxyConnection {
             dcId = 2
         }
         guard (1 ... 5).contains(dcId) else {
+            GGWsProxyStats.shared.noteHsBad("dc=\(dcIdx)")
             self.close()
             return
         }
+        GGWsProxyStats.shared.noteHsOk(dcId)
 
         let rev = Data(handshake.subdata(in: 8 ..< 56).reversed())
         let encPrekey = rev.subdata(in: 0 ..< 32)
@@ -426,7 +461,8 @@ private final class GGWsProxyConnection {
                 guard let self, !self.closed else {
                     return
                 }
-                if error != nil {
+                if let error {
+                    GGWsProxyStats.shared.noteWsFail("\(domains[index]): \(error.localizedDescription)")
                     task.cancel(with: .abnormalClosure, reason: nil)
                     if index + 1 < domains.count {
                         self.openWebSocket(domains: domains, index: index + 1, relayInit: relayInit)
@@ -435,6 +471,7 @@ private final class GGWsProxyConnection {
                     }
                     return
                 }
+                GGWsProxyStats.shared.noteWsOk(domains[index])
                 self.pumpTcpToWs()
                 self.pumpWsToTcp()
             }
@@ -492,9 +529,11 @@ private final class GGWsProxyConnection {
                 guard let self else {
                     return
                 }
-                if sendErr != nil {
+                if let sendErr {
+                    GGWsProxyStats.shared.noteWsFail("send: \(sendErr.localizedDescription)")
                     self.close()
                 } else {
+                    GGWsProxyStats.shared.addUp(frames[index].count)
                     self.sendWsFrames(ws: ws, frames: frames, index: index + 1, shouldCloseAfter: shouldCloseAfter)
                 }
             }
@@ -518,6 +557,7 @@ private final class GGWsProxyConnection {
                     switch message {
                     case let .data(frame):
                         if !frame.isEmpty, let tgDec = self.tgDec, let cltEnc = self.cltEnc {
+                            GGWsProxyStats.shared.addDown(frame.count)
                             let plain = tgDec.update(frame)
                             let out = cltEnc.update(plain)
                             self.tcp.send(content: out, completion: .contentProcessed { [weak self] sendErr in
@@ -543,7 +583,8 @@ private final class GGWsProxyConnection {
                     @unknown default:
                         self.pumpWsToTcp()
                     }
-                case .failure:
+                case let .failure(err):
+                    GGWsProxyStats.shared.noteWsFail("recv: \(err.localizedDescription)")
                     self.close()
                 }
             }
@@ -596,12 +637,14 @@ private final class GGWsProxyServer {
                     case .ready:
                         let port = listener.port?.rawValue ?? 0
                         self.boundPort = port
+                        GGWsProxyStats.shared.setPort(port)
                         if !didNotify {
                             didNotify = true
                             onReady(port > 0 ? port : nil)
                         }
                     case .failed, .cancelled:
                         self.boundPort = 0
+                        GGWsProxyStats.shared.setPort(0)
                         if !didNotify {
                             didNotify = true
                             onReady(nil)
@@ -615,6 +658,7 @@ private final class GGWsProxyServer {
                         conn.cancel()
                         return
                     }
+                    GGWsProxyStats.shared.noteTcp()
                     let bridge = GGWsProxyConnection(tcp: conn, secret: self.secret, session: self.session, queue: self.queue) { [weak self] id in
                         self?.connections.removeValue(forKey: id)
                     }
@@ -675,7 +719,7 @@ public final class GGWsProxyController {
             section: .ghostgramSettingsData,
             order: 850,
             title: { "WS-прокси без VPN" },
-            subtitle: { "Локальный ускоритель через web.telegram.org (как tg-ws-proxy)" },
+            subtitle: { GGWsProxyStats.shared.summary() },
             kind: .toggle(.global(GGWsProxySettings.enabled)),
             searchKeywords: { ["ws", "proxy", "прокси", "vpn", "впн", "ускорение", "websocket"] }
         ))
