@@ -80,7 +80,10 @@ public enum GGNickBadgeSlot {
     /// hidden, also when it is redrawn later by `refreshVisibleSlots`. Main thread.
     @discardableResult
     public static func update(_ view: inout GGNickBadgeView?, peerId: EnginePeer.Id?, context: AccountContext, container: UIView, originX: CGFloat, centerY: CGFloat, height: CGFloat, spacing: CGFloat = 4.0, maxX: CGFloat? = nil) -> CGFloat {
-        guard let peerId = peerId, GGNickBadgeSlot.isActive, peerId.namespace == Namespaces.Peer.CloudUser else {
+        let isSupportedPeer = peerId.map {
+            $0.namespace == Namespaces.Peer.CloudUser || $0.namespace == Namespaces.Peer.CloudChannel || $0.namespace == Namespaces.Peer.CloudGroup
+        } ?? false
+        guard let peerId = peerId, GGNickBadgeSlot.isActive, isSupportedPeer else {
             if let current = view {
                 current.removeFromSuperview()
                 view = nil
