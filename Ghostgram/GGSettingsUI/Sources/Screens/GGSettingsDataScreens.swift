@@ -156,10 +156,10 @@ private func ggExportSettings(menuContext: GGMenuContext) {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.dateFormat = "yyyy-MM-dd"
-    let fileName = "ghostgram-settings-\(formatter.string(from: Date())).json"
+    let fileName = "kawasakigram-settings-\(formatter.string(from: Date())).json"
 
     Queue.concurrentDefaultQueue().async {
-        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ghostgram-export", isDirectory: true)
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("kawasakigram-export", isDirectory: true)
         let fileManager = FileManager.default
         try? fileManager.removeItem(at: directory)
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -395,3 +395,4 @@ private func ggConfirmResetAll(menuContext: GGMenuContext) {
         })
     ]))
 }
+
