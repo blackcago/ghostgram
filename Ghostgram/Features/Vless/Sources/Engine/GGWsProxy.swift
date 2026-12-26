@@ -112,6 +112,106 @@ private func ggWsRandomBytes(_ count: Int) -> Data {
     return bytes
 }
 
+// MARK: - MTProto Packet Splitter (1:1 port of Flowseal/tg-ws-proxy MsgSplitter)
+
+private final class GGMtProtoMsgSplitter {
+    enum Proto {
+        case abridged
+        case intermediate
+    }
+
+    private let proto: Proto
+    private var cipherBuf = Data()
+    private var plainBuf = Data()
+    private var disabled = false
+
+    init(protoTag: Data) {
+        if protoTag == Data([0xef, 0xef, 0xef, 0xef]) {
+            self.proto = .abridged
+        } else {
+            self.proto = .intermediate
+        }
+    }
+
+    func split(cipher: Data, plain: Data) -> [Data] {
+        guard !cipher.isEmpty else {
+            return []
+        }
+        if self.disabled {
+            return [cipher]
+        }
+        self.cipherBuf.append(cipher)
+        self.plainBuf.append(plain)
+
+        var parts: [Data] = []
+        var offset = 0
+        let bufLen = self.cipherBuf.count
+        while offset < bufLen {
+            guard let pktLen = self.nextPacketLen(offset: offset, avail: bufLen - offset) else {
+                break
+            }
+            if pktLen <= 0 {
+                parts.append(offset == 0 ? self.cipherBuf : self.cipherBuf.subdata(in: offset ..< bufLen))
+                offset = bufLen
+                self.disabled = true
+                break
+            }
+            parts.append(self.cipherBuf.subdata(in: offset ..< (offset + pktLen)))
+            offset += pktLen
+        }
+        if offset > 0 {
+            self.cipherBuf.removeSubrange(0 ..< offset)
+            self.plainBuf.removeSubrange(0 ..< offset)
+        }
+        return parts
+    }
+
+    private func nextPacketLen(offset: Int, avail: Int) -> Int? {
+        guard avail > 0 else {
+            return nil
+        }
+        switch self.proto {
+        case .abridged:
+            let first = self.plainBuf[offset]
+            let headerLen: Int
+            let payloadLen: Int
+            if first == 0x7f || first == 0xff {
+                if avail < 4 {
+                    return nil
+                }
+                let b1 = Int(self.plainBuf[offset + 1])
+                let b2 = Int(self.plainBuf[offset + 2])
+                let b3 = Int(self.plainBuf[offset + 3])
+                payloadLen = (b1 | (b2 << 8) | (b3 << 16)) * 4
+                headerLen = 4
+            } else {
+                payloadLen = Int(first & 0x7f) * 4
+                headerLen = 1
+            }
+            if payloadLen <= 0 || payloadLen > 16 * 1024 * 1024 {
+                return 0
+            }
+            let total = headerLen + payloadLen
+            return avail >= total ? total : nil
+        case .intermediate:
+            if avail < 4 {
+                return nil
+            }
+            let b0 = UInt32(self.plainBuf[offset])
+            let b1 = UInt32(self.plainBuf[offset + 1])
+            let b2 = UInt32(self.plainBuf[offset + 2])
+            let b3 = UInt32(self.plainBuf[offset + 3])
+            let rawLen = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+            let payloadLen = Int(rawLen & 0x7fffffff)
+            if payloadLen <= 0 || payloadLen > 16 * 1024 * 1024 {
+                return 0
+            }
+            let total = 4 + payloadLen
+            return avail >= total ? total : nil
+        }
+    }
+}
+
 // MARK: - Per-Connection TCP <-> WebSocket Bridge
 
 private final class GGWsProxyConnection {
@@ -139,6 +239,7 @@ private final class GGWsProxyConnection {
     private var cltEnc: GGAesCtr?
     private var tgEnc: GGAesCtr?
     private var tgDec: GGAesCtr?
+    private var splitter: GGMtProtoMsgSplitter?
     private var closed = false
     private var handshakeBuffer = Data()
 
@@ -256,6 +357,7 @@ private final class GGWsProxyConnection {
         self.cltEnc = cltEnc
         self.tgEnc = tgEnc
         self.tgDec = tgDec
+        self.splitter = GGMtProtoMsgSplitter(protoTag: protoTag)
 
         let domains: [String] = isMedia
             ? ["kws\(dcId)-1.web.telegram.org", "kws\(dcId).web.telegram.org"]
@@ -310,13 +412,9 @@ private final class GGWsProxyConnection {
             self.close()
             return
         }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10.0
-        request.setValue("binary", forHTTPHeaderField: "Sec-WebSocket-Protocol")
-        request.setValue("https://web.telegram.org", forHTTPHeaderField: "Origin")
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
-
-        let task = self.session.webSocketTask(with: request)
+        // Must use protocols: ["binary"] so NSURLSession sends Sec-WebSocket-Protocol: binary.
+        let task = self.session.webSocketTask(with: url, protocols: ["binary"])
+        task.maximumMessageSize = 16 * 1024 * 1024
         self.wsTask = task
         task.resume()
 
@@ -354,21 +452,16 @@ private final class GGWsProxyConnection {
             if let data = content, !data.isEmpty, let cltDec = self.cltDec, let tgEnc = self.tgEnc, let ws = self.wsTask {
                 let plain = cltDec.update(data)
                 let cipher = tgEnc.update(plain)
-                ws.send(.data(cipher)) { [weak self] sendErr in
-                    guard let self else {
-                        return
+                let frames = self.splitter?.split(cipher: cipher, plain: plain) ?? [cipher]
+                if frames.isEmpty {
+                    if isComplete || error != nil {
+                        self.close()
+                    } else {
+                        self.pumpTcpToWs()
                     }
-                    self.queue.async { [weak self] in
-                        guard let self else {
-                            return
-                        }
-                        if sendErr != nil || isComplete || error != nil {
-                            self.close()
-                        } else {
-                            self.pumpTcpToWs()
-                        }
-                    }
+                    return
                 }
+                self.sendWsFrames(ws: ws, frames: frames, index: 0, shouldCloseAfter: isComplete || error != nil)
                 return
             }
             if isComplete || error != nil {
@@ -376,6 +469,35 @@ private final class GGWsProxyConnection {
                 return
             }
             self.pumpTcpToWs()
+        }
+    }
+
+    private func sendWsFrames(ws: URLSessionWebSocketTask, frames: [Data], index: Int, shouldCloseAfter: Bool) {
+        guard !self.closed else {
+            return
+        }
+        if index >= frames.count {
+            if shouldCloseAfter {
+                self.close()
+            } else {
+                self.pumpTcpToWs()
+            }
+            return
+        }
+        ws.send(.data(frames[index])) { [weak self] sendErr in
+            guard let self else {
+                return
+            }
+            self.queue.async { [weak self] in
+                guard let self else {
+                    return
+                }
+                if sendErr != nil {
+                    self.close()
+                } else {
+                    self.sendWsFrames(ws: ws, frames: frames, index: index + 1, shouldCloseAfter: shouldCloseAfter)
+                }
+            }
         }
     }
 
