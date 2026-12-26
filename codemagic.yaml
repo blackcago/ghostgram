@@ -3,6 +3,9 @@ workflows:
     name: Build Kawasakigram IPA
     max_build_duration: 120
     instance_type: mac_mini_m2
+    cache:
+      cache_paths:
+        - $HOME/telegram-bazel-cache
     environment:
       groups:
         - telegram_keys
@@ -14,6 +17,7 @@ workflows:
       - name: Show environment info
         script: |
           sw_vers
+          ls -d /Applications/Xcode*.app || true
           xcode-select -p
           xcodebuild -version
           python3 --version
@@ -23,9 +27,42 @@ workflows:
           # Remove ccache so CMake inside Bazel genrules (sanitized PATH) does not invoke missing ccache
           brew uninstall --ignore-dependencies ccache 2>/dev/null || true
           rm -f /opt/homebrew/bin/ccache /usr/local/bin/ccache 2>/dev/null || true
-          if ! xcrun metal --version >/dev/null 2>&1; then
-            xcodebuild -downloadComponent MetalToolchain
+
+          check_metal() {
+            xcrun --kill-cache >/dev/null 2>&1 || true
+            xcrun metal --version >/dev/null 2>&1
+          }
+
+          if ! check_metal; then
+            echo "Metal Toolchain not ready, downloading..."
+            xcodebuild -downloadComponent MetalToolchain || true
+            xcodebuild -runFirstLaunch || true
+            for i in 1 2 3 4 5; do
+              if check_metal; then break; fi
+              sleep 3
+            done
           fi
+
+          if ! check_metal; then
+            echo "Default Xcode still lacks working Metal Toolchain; checking other installed Xcodes..."
+            for x in $(ls -dr /Applications/Xcode*.app 2>/dev/null); do
+              if DEVELOPER_DIR="$x/Contents/Developer" xcrun metal --version >/dev/null 2>&1; then
+                echo "Switching to $x (has working Metal Toolchain)"
+                sudo xcode-select -s "$x/Contents/Developer"
+                break
+              fi
+            done
+          fi
+
+          if ! check_metal; then
+            echo "Retrying MetalToolchain download for active Xcode..."
+            xcodebuild -downloadComponent MetalToolchain
+            xcodebuild -runFirstLaunch || true
+            xcrun --kill-cache || true
+          fi
+
+          xcode-select -p
+          xcodebuild -version
           xcrun metal --version
       - name: Create Ghostgram configuration
         script: |
