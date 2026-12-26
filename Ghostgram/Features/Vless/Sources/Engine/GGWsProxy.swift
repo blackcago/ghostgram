@@ -67,16 +67,17 @@ private final class GGAesCtr {
         guard let ref = self.cryptor, !input.isEmpty else {
             return Data()
         }
-        var output = Data(count: input.count)
+        let outCapacity = input.count
+        var output = Data(count: outCapacity)
         var outMoved: Int = 0
         let status = input.withUnsafeBytes { inBuf in
             output.withUnsafeMutableBytes { outBuf in
                 CCCryptorUpdate(
                     ref,
                     inBuf.baseAddress,
-                    input.count,
+                    outCapacity,
                     outBuf.baseAddress,
-                    output.count,
+                    outCapacity,
                     &outMoved
                 )
             }
