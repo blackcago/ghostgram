@@ -13,37 +13,9 @@ public enum GGVlessModule {
     static let mainSection = GGMenuSectionID("vless.main")
     static let optionsSection = GGMenuSectionID("vless.options")
 
-    /// Declares settings, menu rows, hook handlers and migrations. Called once on the main
-    /// thread from `GGFeatures.registerAll()`, before `GGHookRegistry.freeze()`.
+    /// Disabled in Kawasakigram: internal VLESS/Xray proxy UI and engine are removed.
     public static func register() {
         GGVlessSettings.declare()
-        let _ = GGVlessLegacy.loopbackPort
-
-        GGVlessModule.registerMenu()
-
-        // «О приложении › Сторонние компоненты» (requests/W3-5.md R5): the core is Xray-core
-        // (MPL-2.0) with its Go dependencies (BSD / MIT / Apache-2.0); listed only in builds that
-        // carry the core.
-        GGMenuRegistry.register(license: GGMenuLicense(
-            id: "vless.xrayCore",
-            name: "Xray-core",
-            license: "MPL-2.0",
-            url: "https://github.com/XTLS/Xray-core",
-            note: { GGStrings.Vless.License.note },
-            order: 100,
-            isVisible: {
-                return GGXrayCore.isBundled
-            }
-        ))
-
-        GGLifecycleHooks.rootControllersDidLoad.register({ context, _ in
-            GGVlessController.shared.attach(context: context)
-        }, order: 0)
-
-        GGVlessLegacy.registerMigration()
-
-        // Starts the core in the background if the VPN was on (nothing is loaded otherwise).
-        GGVlessController.shared.setup()
     }
 
     private static func registerMenu() {
