@@ -443,7 +443,11 @@ private final class GGWsProxyServer {
     }
 
     func start(onReady: @escaping (UInt16?) -> Void) {
-        self.queue.async {
+        self.queue.async { [weak self] in
+            guard let self else {
+                onReady(nil)
+                return
+            }
             if let existing = self.listener, existing.state == .ready, self.boundPort > 0 {
                 onReady(self.boundPort)
                 return
@@ -497,8 +501,8 @@ private final class GGWsProxyServer {
     }
 
     func stop() {
-        self.queue.async {
-            self.stopInternal()
+        self.queue.async { [weak self] in
+            self?.stopInternal()
         }
     }
 
