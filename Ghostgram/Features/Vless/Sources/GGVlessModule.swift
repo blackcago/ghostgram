@@ -13,9 +13,10 @@ public enum GGVlessModule {
     static let mainSection = GGMenuSectionID("vless.main")
     static let optionsSection = GGMenuSectionID("vless.options")
 
-    /// Disabled in Kawasakigram: internal VLESS/Xray proxy UI and engine are removed.
+    /// Internal VLESS/Xray UI is removed; register built-in local WS proxy (tg-ws-proxy style).
     public static func register() {
         GGVlessSettings.declare()
+        GGWsProxyController.register()
     }
 
     private static func registerMenu() {
