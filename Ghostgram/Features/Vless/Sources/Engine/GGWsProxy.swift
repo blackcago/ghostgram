@@ -323,8 +323,8 @@ private final class GGWsProxyConnection {
             guard let self else {
                 return
             }
-            self.queue.async {
-                guard !self.closed else {
+            self.queue.async { [weak self] in
+                guard let self, !self.closed else {
                     return
                 }
                 if error != nil {
@@ -357,7 +357,10 @@ private final class GGWsProxyConnection {
                     guard let self else {
                         return
                     }
-                    self.queue.async {
+                    self.queue.async { [weak self] in
+                        guard let self else {
+                            return
+                        }
                         if sendErr != nil || isComplete || error != nil {
                             self.close()
                         } else {
@@ -383,8 +386,8 @@ private final class GGWsProxyConnection {
             guard let self else {
                 return
             }
-            self.queue.async {
-                guard !self.closed else {
+            self.queue.async { [weak self] in
+                guard let self, !self.closed else {
                     return
                 }
                 switch result {
@@ -398,7 +401,10 @@ private final class GGWsProxyConnection {
                                 guard let self else {
                                     return
                                 }
-                                self.queue.async {
+                                self.queue.async { [weak self] in
+                                    guard let self else {
+                                        return
+                                    }
                                     if sendErr != nil {
                                         self.close()
                                     } else {
